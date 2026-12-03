@@ -18,7 +18,7 @@ module and invoked here via unittest.
 """
 
 import unittest
-from googlecloudprofiler import _profiler_test
+from tests import _profiler_test
 
 
 class ProfilerTest(unittest.TestCase):

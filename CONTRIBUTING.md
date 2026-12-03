@@ -26,3 +26,27 @@ information on using pull requests.
 
 This project follows
 [Google's Open Source Community Guidelines](https://opensource.google.com/conduct/).
+
+## Running tests
+
+On Linux, install the package in editable mode, build the C++ test extensions in
+place, and run `unittest` discovery:
+
+```bash
+python -m pip install setuptools wheel
+python -m pip install -e .
+python tests/build_test_exts.py build_ext --inplace
+python -X faulthandler -m unittest discover -s tests -p '*_test.py' -v
+```
+
+To run the standalone C++ GoogleTest suite for `stacktraces` (requires
+`libgtest-dev` and `python3-dev`):
+
+```bash
+PY_INCLUDE="$(python3 -c 'import sysconfig; print(sysconfig.get_path("include"))')"
+g++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -Igooglecloudprofiler/src "-I${PY_INCLUDE}" \
+  tests/src/stacktraces_test.cc googlecloudprofiler/src/stacktraces.cc \
+  -lgtest -lgtest_main -o /tmp/stacktraces_test
+UBSAN_OPTIONS=print_stacktrace=1 /tmp/stacktraces_test
+```
