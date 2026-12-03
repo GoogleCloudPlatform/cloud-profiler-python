@@ -1,0 +1,113 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      # 3.11 is the sole non-EOL version currently supported; keep matrix for
+      # upcoming 3.12+ support.
+      matrix:
+        python: ["3.11"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install dependencies and editable package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install setuptools wheel build
+          python -m pip install -e .
+      - name: Build C++ test extensions
+        run: python tests/build_test_exts.py build_ext --inplace
+      - name: Run unit tests
+        run: python -X faulthandler -m unittest discover -s tests -p '*_test.py' -v
+      - name: Verify sdist excludes tests/ and compiled extensions
+        run: |
+          python -m build --sdist --outdir /tmp/dist
+          python - <<'EOF'
+          import glob
+          import sys
+          import tarfile
+
+          archives = glob.glob('/tmp/dist/*.tar.gz')
+          assert len(archives) == 1, f'Expected 1 sdist, found {archives}'
+          with tarfile.open(archives[0], 'r:gz') as tf:
+            leaked = [
+                m for m in tf.getnames()
+                if any(p == 'tests' for p in m.split('/')) or m.endswith('.so')
+            ]
+          if leaked:
+            print('ERROR: unexpected files found in sdist:', leaked, file=sys.stderr)
+            sys.exit(1)
+          print(f'Verified {archives[0]} excludes tests/ and .so files.')
+          EOF
+
+  test-alpine:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11"]
+    container:
+      image: python:${{ matrix.python }}-alpine
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: apk add --no-cache build-base
+      - name: Install dependencies and editable package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install setuptools wheel
+          python -m pip install -e .
+      - name: Build C++ test extensions
+        run: python tests/build_test_exts.py build_ext --inplace
+      - name: Run unit tests
+        run: python -X faulthandler -m unittest discover -s tests -p '*_test.py' -v
+
+  test-stacktraces-cpp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install C++ and GoogleTest dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ python3-dev libgtest-dev
+      - name: Build and run stacktraces GoogleTest with ASan/UBSan
+        run: |
+          # Ubuntu 24.04 libgtest-dev requires C++17; stacktraces.h only uses
+          # PyCodeObject* opaquely, so system python3-dev headers suffice.
+          PY_INCLUDE="$(python3 -c 'import sysconfig; print(sysconfig.get_path("include"))')"
+          g++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined \
+            -fno-sanitize-recover=all \
+            -Igooglecloudprofiler/src "-I${PY_INCLUDE}" \
+            tests/src/stacktraces_test.cc googlecloudprofiler/src/stacktraces.cc \
+            -lgtest -lgtest_main -o /tmp/stacktraces_test
+          UBSAN_OPTIONS=print_stacktrace=1 /tmp/stacktraces_test
