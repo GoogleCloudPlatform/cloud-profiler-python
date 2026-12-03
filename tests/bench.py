@@ -17,7 +17,7 @@ import re
 import resource
 import sys
 import traceback
-from googlecloudprofiler import _bench
+from tests import _bench
 
 
 def cpu_bench():

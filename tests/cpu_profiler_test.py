@@ -16,9 +16,9 @@ import threading
 import time
 import unittest
 import faulthandler
-from googlecloudprofiler import _bench
-from googlecloudprofiler import bench
 from googlecloudprofiler import cpu_profiler
+from tests import _bench
+from tests import bench
 
 
 def trace_count(traces, func_name):
@@ -58,6 +58,10 @@ class TestCPUProfiler(unittest.TestCase):
     # are called in the opposite order of the pthread_atfork calls. Register
     # this handler first to ensure that it's called after the profiler blocks
     # the signals.
+    _bench.run_bench_at_fork(0)
+
+  def tearDown(self):
+    super().tearDown()
     _bench.run_bench_at_fork(0)
 
   def test_cpu_time(self):
@@ -264,13 +268,17 @@ class TestCPUProfiler(unittest.TestCase):
         target=profiler._profile, args=(10 * 1000 * 1000 * 1000,))
     profile_thread.start()
 
-    # Checks that fork finished quickly, instead of hanging until the
-    # profiler stops the signal after 10s.
-    time.sleep(4)
-    # Fails the test if any exception happened on the fork thread.
-    if fork_thread_errors:
-      self.fail('The fork thread failed with %s' % fork_thread_errors[0])
-    self.assertFalse(fork_thread.is_alive())
+    try:
+      # Checks that fork finished quickly, instead of hanging until the
+      # profiler stops the signal after 10s.
+      time.sleep(4)
+      # Fails the test if any exception happened on the fork thread.
+      if fork_thread_errors:
+        self.fail('The fork thread failed with %s' % fork_thread_errors[0])
+      self.assertFalse(fork_thread.is_alive())
+    finally:
+      profile_thread.join()
+      fork_thread.join(timeout=5)
 
 
 if __name__ == '__main__':
