@@ -39,9 +39,9 @@ ext_module = [
         sources=glob.glob('googlecloudprofiler/src/*.cc'),
         include_dirs=['googlecloudprofiler/src'],
         language='c++',
-        extra_compile_args=['-std=c++11'],
+        extra_compile_args=['-std=c++17'],
         extra_link_args=[
-            '-std=c++11',
+            '-std=c++17',
             '-static-libstdc++',
             # While libgcc_s.so.1 is pretty much always installed by default
             # for non-Alpine linux, it is not installed by default in Alpine.
@@ -111,4 +111,3 @@ setup(
         'Programming Language :: Python :: 3.13',
     ],
 )
-
