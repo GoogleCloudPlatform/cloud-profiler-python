@@ -252,9 +252,10 @@ class TestCPUProfiler(unittest.TestCase):
     # profiling thread may not be able to start immediately in the multithreaded
     # case.
     self.assertGreater(bench_count, 800)
-    # Allows couple of signals happen inside fork_bench before or after calling
-    # fork.
-    self.assertLess(fork_count, 40)
+    # Allow signals inside fork_bench before/after fork (including Python 3.12+
+    # multi-threaded os.fork() DeprecationWarning overhead), while staying well
+    # below the ~1000 samples expected if SIGPROF were not masked during fork.
+    self.assertLess(fork_count, 150)
 
   def test_with_long_running_fork(self):
     """Tests that long running fork doesn't hang while profiling is on-going."""

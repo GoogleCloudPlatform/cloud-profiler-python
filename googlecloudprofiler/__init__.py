@@ -68,10 +68,10 @@ def start(service=None,
       2-info, 3-debug. Defaults to error.
     disable_cpu_profiling: An optional bool specifying whether or not the CPU
       time profiling should be disabled. CPU profiling is supported on Linux
-      for Python 3.11. Defaults to False.
+      for Python 3.11 through 3.13. Defaults to False.
     disable_wall_profiling: An optional bool specifying whether or not the Wall
       time profiling should be disabled. Wall profiling is supported for Python
-      3.11. Defaults to False. The current
+      3.11 through 3.13. Defaults to False. The current
       wall time profiling avoids dependency on any native code by using Python
       signal module. It only profiles the main thread. The start function must
       be called from the main thread if wall time profiling is enabled.

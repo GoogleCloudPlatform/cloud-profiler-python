@@ -308,7 +308,7 @@ func TestAgentIntegration(t *testing.T) {
 func generateTestCases(projectID, zone string) []testCase {
 	tcs := []testCase{}
 
-	for _, minorVersion := range []int{11} {
+	for _, minorVersion := range []int{11, 12, 13} {
 		tcs = append(tcs, testCase{
 			InstanceConfig: proftest.InstanceConfig{
 				ProjectID:    projectID,
