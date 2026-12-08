@@ -43,7 +43,6 @@ var (
 const (
 	cloudScope       = "https://www.googleapis.com/auth/cloud-platform"
 	storageReadScope = "https://www.googleapis.com/auth/devstorage.read_only"
-	defaultGetPipURL = "https://bootstrap.pypa.io/get-pip.py"
 
 	gceBenchDuration = 600 * time.Second
 	gceTestTimeout   = 20 * time.Minute
@@ -61,43 +60,28 @@ const (
 const startupTemplate = `
 {{ define "setup"}}
 
-# Install dependencies.
-{{if .InstallPythonVersion}}
-# ppa:deadsnakes/ppa contains desired Python versions.
-retry add-apt-repository -y ppa:deadsnakes/ppa >/dev/null
-{{end}}
+export DEBIAN_FRONTEND=noninteractive
+export HOME="${HOME:-/root}"
+export PATH="/usr/local/bin:/snap/bin:${PATH}"
+
+# Install build dependencies (python3-dev is needed when uv uses system python3).
 # Force IPv4 to prevent long IPv6 timeouts.
 # TODO : Validate this solves the issue. Remove if not.
 retry apt-get -o Acquire::ForceIPv4=true update >/dev/null
-retry apt-get -o Acquire::ForceIPv4=true install -yq git build-essential python3-distutils {{.PythonDev}} {{if .InstallPythonVersion}}{{.InstallPythonVersion}}{{end}} >/dev/ttyS2
-# Print current Python version.
-{{.PythonCommand}} --version
-# Distutils need to be installed separately when explicitly testing various
-# Python versions.
-{{if .InstallPythonVersion}}
-retry apt-get -yq install {{.InstallPythonVersion}}-distutils
-{{end}}
+retry apt-get -o Acquire::ForceIPv4=true install -yq curl build-essential python3-dev >/dev/ttyS2
 
-# Install Python dependencies.
-retry wget -O /tmp/get-pip.py {{.GetPipURL}} >/dev/null
-retry {{.PythonCommand}} /tmp/get-pip.py >/dev/null
-retry {{.PythonCommand}} -m pip install --upgrade pyasn1 >/dev/null
+# Install uv and create an isolated venv for the target Python version.
+retry bash -c 'set -eo pipefail; curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh' >/dev/null
+retry uv venv --clear --python "{{.PythonVersion}}" "$HOME/venv"
+"$HOME/venv/bin/python" --version
 
-# Setup pipenv
-retry {{.PythonCommand}} -m pip install pipenv > /dev/null
-mkdir bench && cd bench
-retry pipenv install > /dev/null
-
-
-# Fetch agent.
+# Fetch and install agent.
 mkdir /tmp/agent
 retry gcloud storage cp gs://{{.GCSLocation}}/* /tmp/agent
-
-# Install agent.
-retry pipenv run {{.PythonCommand}} -m pip install --ignore-installed "$(find /tmp/agent -name "google_cloud_profiler*")"
+retry uv pip install --python "$HOME/venv/bin/python" --reinstall "$(find /tmp/agent -name 'google[_-]cloud[_-]profiler*.tar.gz')"
 
 # Write bench app.
-export BENCH_DIR="$HOME/bench"
+mkdir -p "$HOME/bench" && cd "$HOME/bench"
 
 cat << EOF > bench.py
 import googlecloudprofiler
@@ -135,7 +119,7 @@ EOF
 {{- template "setup" . }}
 
 # Run bench app.
-pipenv run {{.PythonCommand}} bench.py
+"$HOME/venv/bin/python" bench.py
 
 # Indicate to test that script has finished running.
 echo "{{.FinishString}}"
@@ -152,7 +136,7 @@ set +x
 
 echo "Starting {{.NumBackoffBenchmarks}} benchmarks."
 for (( i = 0; i < {{.NumBackoffBenchmarks}}; i++ )); do
-	(pipenv run {{.PythonCommand}} bench.py) |& while read line; \
+	("$HOME/venv/bin/python" bench.py) |& while read line; \
 	     do echo "benchmark $i: ${line}"; done &
 done
 echo "Successfully started {{.NumBackoffBenchmarks}} benchmarks."
@@ -171,18 +155,11 @@ echo "{{.FinishString}}"
 type testCase struct {
 	proftest.InstanceConfig
 	name string
-	// Python version to install. Empty string means no installation is needed.
-	installPythonVersion string
-	// Python command name, e.g "python" or "python3".
-	pythonCommand string
-	// The python-dev package to install, e.g "python-dev" or "python3.5-dev".
-	pythonDev string
-	// Used in the bench code to check the Python version, e.g
-	// "sys.version_info[:2] == (2.7)".
+	// Target Python version passed to `uv venv --python`, e.g. "3.11".
+	pythonVersion string
+	// Used in the bench code to check the Python version, e.g.
+	// "sys.version_info[:2] == (3, 11)".
 	versionCheck string
-	// URL of the get-pip.py script, defaults to
-	// the value of https://bootstrap.pypa.io/get-pip.py when not specified.
-	getPipURL string
 	// Timeout for the integration test.
 	timeout time.Duration
 	// When true, a backoff test should be run. Otherwise, run a standard
@@ -200,26 +177,20 @@ func (tc *testCase) initializeStartUpScript(template *template.Template) error {
 	params := struct {
 		Service              string
 		GCSLocation          string
-		InstallPythonVersion string
-		PythonCommand        string
-		PythonDev            string
+		PythonVersion        string
 		VersionCheck         string
-		GetPipURL            string
 		FinishString         string
 		ErrorString          string
 		DurationSec          int
 		NumBackoffBenchmarks int
 	}{
-		Service:              tc.name,
-		GCSLocation:          *gcsLocation,
-		InstallPythonVersion: tc.installPythonVersion,
-		PythonCommand:        tc.pythonCommand,
-		PythonDev:            tc.pythonDev,
-		VersionCheck:         tc.versionCheck,
-		GetPipURL:            tc.getPipURL,
-		FinishString:         benchFinishString,
-		ErrorString:          errorString,
-		DurationSec:          int(tc.benchDuration.Seconds()),
+		Service:       tc.name,
+		GCSLocation:   *gcsLocation,
+		PythonVersion: tc.pythonVersion,
+		VersionCheck:  tc.versionCheck,
+		FinishString:  benchFinishString,
+		ErrorString:   errorString,
+		DurationSec:   int(tc.benchDuration.Seconds()),
 	}
 
 	testTemplate := "integration"
@@ -335,39 +306,9 @@ func TestAgentIntegration(t *testing.T) {
 }
 
 func generateTestCases(projectID, zone string) []testCase {
-	tcs := []testCase{
-		// Test GCE Ubuntu default Python 3, expect Python 3.10.
-		{
-			InstanceConfig: proftest.InstanceConfig{
-				ProjectID:    projectID,
-				Zone:         zone,
-				Name:         fmt.Sprintf("profiler-test-python3-%s", runID),
-				MachineType:  "n1-standard-1",
-				ImageProject: "ubuntu-os-cloud",
-				ImageFamily:  "ubuntu-2204-lts",
-				Scopes:       []string{storageReadScope},
-			},
-			name: fmt.Sprintf("profiler-test-python3-%s-gce", runID),
-			wantProfiles: map[string]string{
-				"WALL": "repeat_bench",
-				"CPU":  "repeat_bench",
-			},
-			pythonCommand: "python3",
-			pythonDev:     "python3-dev",
-			versionCheck:  "sys.version_info[:2] == (3, 10)",
-			getPipURL:     defaultGetPipURL,
-			timeout:       gceTestTimeout,
-			benchDuration: gceBenchDuration,
-		},
-	}
+	tcs := []testCase{}
 
-	for _, minorVersion := range []int{7, 8, 9, 10, 11} {
-		getPipURL := defaultGetPipURL
-		// TODO: remove special case once 3.7 is dropped
-		if minorVersion == 7 {
-			getPipURL = "https://bootstrap.pypa.io/pip/3.7/get-pip.py"
-		}
-
+	for _, minorVersion := range []int{11} {
 		tcs = append(tcs, testCase{
 			InstanceConfig: proftest.InstanceConfig{
 				ProjectID:    projectID,
@@ -375,7 +316,7 @@ func generateTestCases(projectID, zone string) []testCase {
 				Name:         fmt.Sprintf("profiler-test-python3%d-%s", minorVersion, runID),
 				MachineType:  "n1-standard-1",
 				ImageProject: "ubuntu-os-cloud",
-				ImageFamily:  "ubuntu-2204-lts",
+				ImageFamily:  "ubuntu-2404-lts-amd64",
 				Scopes:       []string{storageReadScope},
 			},
 			name: fmt.Sprintf("profiler-test-python3%d-%s-gce", minorVersion, runID),
@@ -383,25 +324,21 @@ func generateTestCases(projectID, zone string) []testCase {
 				"WALL": "repeat_bench",
 				"CPU":  "repeat_bench",
 			},
-			installPythonVersion: fmt.Sprintf("python3.%d", minorVersion),
-			pythonCommand:        fmt.Sprintf("python3.%d", minorVersion),
-			getPipURL:            getPipURL,
-			pythonDev:            fmt.Sprintf("python3.%d-dev", minorVersion),
-			versionCheck:         fmt.Sprintf("sys.version_info[:2] >= (3, %d)", minorVersion),
-			timeout:              gceTestTimeout,
-			benchDuration:        gceBenchDuration,
+			pythonVersion: fmt.Sprintf("3.%d", minorVersion),
+			versionCheck:  fmt.Sprintf("sys.version_info[:2] == (3, %d)", minorVersion),
+			timeout:       gceTestTimeout,
+			benchDuration: gceBenchDuration,
 		})
 	}
 
 	if *runBackoffTest {
 		tcs = append(tcs, testCase{
-			// Test GCE Ubuntu default Python 3, expect Python 3.10.
 			InstanceConfig: proftest.InstanceConfig{
 				ProjectID:    projectID,
 				Zone:         zone,
 				Name:         fmt.Sprintf("profiler-test-python3-backoff-%s", runID),
 				ImageProject: "ubuntu-os-cloud",
-				ImageFamily:  "ubuntu-2204-lts",
+				ImageFamily:  "ubuntu-2404-lts-amd64",
 				Scopes:       []string{storageReadScope},
 
 				// Running many copies of the benchmark requires more
@@ -414,10 +351,8 @@ func generateTestCases(projectID, zone string) []testCase {
 				"WALL": "repeat_bench",
 				"CPU":  "repeat_bench",
 			},
-			pythonCommand: "python3",
-			pythonDev:     "python3-dev",
-			getPipURL:     defaultGetPipURL,
-			versionCheck:  "sys.version_info[:2] == (3, 10)",
+			pythonVersion: "3.11",
+			versionCheck:  "sys.version_info[:2] == (3, 11)",
 			timeout:       backoffTestTimeout,
 			benchDuration: backoffBenchDuration,
 			backoffTest:   true,

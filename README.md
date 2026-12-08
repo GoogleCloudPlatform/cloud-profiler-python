@@ -16,7 +16,7 @@ information specific to Linux Alpine kernels, see
 
 ## Supported Python Versions
 
-Python >= 3.7 and <= 3.11
+Python 3.11
 
 ## Installation & usage
 
@@ -63,7 +63,7 @@ Here is an example of a Docker image that uses a multi-stage build to compile
 and install the Python profiling agent:
 
 ```
-FROM python:3.7-alpine as builder
+FROM python:3.11-alpine as builder
 
 # Install build-base to allow for compilation of the profiling agent.
 RUN apk add --update --no-cache build-base
@@ -72,7 +72,7 @@ RUN apk add --update --no-cache build-base
 RUN pip3 wheel --wheel-dir=/tmp/wheels google-cloud-profiler
 
 
-FROM python:3.7-alpine
+FROM python:3.11-alpine
 
 # Copy over the directory containing wheels for the profiling agent.
 COPY --from=builder /tmp/wheels /tmp/wheels
