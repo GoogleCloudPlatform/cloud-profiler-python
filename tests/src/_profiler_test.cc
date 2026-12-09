@@ -26,19 +26,15 @@
 
 // 0x030B0000 is 3.11.
 #define PY_311 0x030B0000
-#if PY_VERSION_HEX >= PY_311
+#if PY_VERSION_HEX < PY_311
+#error "Unit tests require Python 3.11 or later."
+#endif
 
 #define Py_BUILD_CORE
 #include "internal/pycore_frame.h"
 #undef Py_BUILD_CORE
 
 using PyFrameImpl = _PyInterpreterFrame;
-
-#else
-
-using PyFrameImpl = PyFrameObject;
-
-#endif  // PY_VERSION_HEX >= PY_311
 
 namespace {
 PyThreadState *fake_thread_state = nullptr;
@@ -49,8 +45,6 @@ struct TestFrame {
   std::string filename;
   int lineno;
 };
-
-#if PY_VERSION_HEX >= PY_311
 
 _PyInterpreterFrame *buildCallStack(std::vector<TestFrame> *frames) {
   _PyInterpreterFrame dummy;
@@ -84,37 +78,6 @@ void clearCallStack(_PyInterpreterFrame *frame) {
 void setPyFrame(PyThreadState *ts, _PyInterpreterFrame *frame) {
   ts->cframe->current_frame = frame;
 }
-
-#else
-
-PyFrameObject *buildCallStack(std::vector<TestFrame> *frames) {
-  PyFrameObject dummy;
-  PyFrameObject *prev = &dummy;
-  for (const auto &frame : *frames) {
-    PyCodeObject *co = PyCode_NewEmpty(frame.filename.c_str(),
-                                       frame.name.c_str(), frame.lineno);
-    PyFrameObject *f = new PyFrameObject();
-    f->f_code = co;
-    f->f_lineno = frame.lineno;
-    prev->f_back = f;
-    prev = f;
-  }
-
-  PyFrameObject *head = dummy.f_back;
-  return head;
-}
-
-void clearCallStack(PyFrameObject *frame) {
-  while (frame != nullptr) {
-    PyFrameObject *back = frame->f_back;
-    Py_DECREF(frame->f_code);
-    delete frame;
-    frame = back;
-  }
-}
-
-void setPyFrame(PyThreadState *ts, PyFrameObject *frame) { ts->frame = frame; }
-#endif  // PY_VERSION_HEX >= PY_311
 
 int count(PyObject *traces, std::vector<TestFrame> trace) {
   PyObject *key, *value;

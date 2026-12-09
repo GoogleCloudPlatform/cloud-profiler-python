@@ -6,7 +6,9 @@
 
 // 0x030B0000 is 3.11.
 #define PY_311 0x030B0000
-#if PY_VERSION_HEX >= PY_311
+#if PY_VERSION_HEX < PY_311
+#error "The CPU profiler requires Python 3.11 or later."
+#endif
 
 /**
  * The PyFrameObject structure members have been removed from the public C API
@@ -94,27 +96,3 @@ int PopulateFrames(CallFrame *frames, PyThreadState *ts) {
   }
   return num_frames;
 }
-
-#else
-// python versions before 3.11
-
-int PopulateFrames(CallFrame *frames, PyThreadState *ts) {
-  if (ts == nullptr) {
-    frames[0].lineno = kNoPyState;
-    frames[0].py_code = nullptr;
-    return 1;
-  }
-  // We are running in the context of the thread interrupted by the signal
-  // so the frame object for the current thread is stable.
-  PyFrameObject *frame = ts->frame;
-  int num_frames = 0;
-  while (frame != nullptr && num_frames < kMaxFramesToCapture) {
-    frames[num_frames].lineno = frame->f_lineno;
-    frames[num_frames].py_code = frame->f_code;
-    num_frames++;
-    frame = frame->f_back;
-  }
-  return num_frames;
-}
-
-#endif  // PY_VERSION_HEX >= PY_311

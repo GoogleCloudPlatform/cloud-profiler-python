@@ -36,10 +36,11 @@ export GCLOUD_TESTS_PYTHON_ZONE="us-west3-b"
 
 export GOOGLE_APPLICATION_CREDENTIALS="${KOKORO_KEYSTORE_DIR}/72935_cloud-profiler-e2e-service-account-key"
 
-# Package the agent and upload to GCS.
-retry python3 -m pip install --user --upgrade setuptools wheel twine
-python3 setup.py sdist
-AGENT_PATH=$(find "$PWD/dist" -name "google_cloud_profiler*")
+# Package the agent with uv (avoids Kokoro container's legacy system Python) and upload to GCS.
+retry bash -c 'set -eo pipefail; curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh'
+export PATH="/usr/local/bin:${PATH}"
+retry uv build --sdist --python 3.12
+AGENT_PATH=$(find "$PWD/dist" -name "google[_-]cloud[_-]profiler*.tar.gz")
 GCS_LOCATION="cprof-e2e-artifacts/python/kokoro/${KOKORO_JOB_TYPE}/${KOKORO_BUILD_NUMBER}"
 retry gcloud auth activate-service-account --key-file="${GOOGLE_APPLICATION_CREDENTIALS}"
 retry gcloud storage cp "${AGENT_PATH}" "gs://${GCS_LOCATION}/"
@@ -55,10 +56,10 @@ fi
 
 # Pull in newer version of Go than provided by Kokoro image
 go version
-GO_VERSION="1.22.4"
+GO_VERSION="1.26.11"
 retry curl -LO https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz
 sudo rm -rf /usr/local/go && tar -C /usr/local -xzf go${GO_VERSION}.linux-amd64.tar.gz
-export PATH=$PATH:/usr/local/go/bin
+export PATH=/usr/local/go/bin:$PATH
 go version
 
 # Initializing go modules allows our dependencies to install versions of their
@@ -67,7 +68,7 @@ go version
 go mod init e2e
 
 # Compile test before running to download dependencies.
-retry go get cloud.google.com/go/profiler/proftest@main
+retry go get cloud.google.com/go/profiler/proftest@latest
 retry go test -c
 ./e2e.test  -gcs_location="${GCS_LOCATION}" -run_backoff_test=$RUN_BACKOFF_TEST
 

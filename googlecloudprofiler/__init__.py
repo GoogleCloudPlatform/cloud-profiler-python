@@ -67,13 +67,11 @@ def start(service=None,
       which are less severe than verbose will be ignored. 0-error, 1-warn,
       2-info, 3-debug. Defaults to error.
     disable_cpu_profiling: An optional bool specifying whether or not the CPU
-      time profiling should be disabled. CPU profiling is only supported for
-      Python 3.2 or higher. This flag is ignored on unsupported Python versions.
-      Defaults to False.
+      time profiling should be disabled. CPU profiling is supported on Linux
+      for Python 3.11. Defaults to False.
     disable_wall_profiling: An optional bool specifying whether or not the Wall
       time profiling should be disabled. Wall profiling is supported for Python
-      2 and Python 3.6 and higher. This flag is ignored on unsupported Python
-      versions. It defaults to False for the supported versions. The current
+      3.11. Defaults to False. The current
       wall time profiling avoids dependency on any native code by using Python
       signal module. It only profiles the main thread. The start function must
       be called from the main thread if wall time profiling is enabled.
@@ -116,10 +114,10 @@ def start(service=None,
                    logging.DEBUG][min(verbose, 3)]
   logger.setLevel(logging_level)
 
-  if sys.version_info < (3, 2):
+  if sys.version_info < (3, 11):
     logger.warning(
         'Python version %d.%d is not supported. Minimum supported '
-        'Python version is 3.2.', sys.version_info[0], sys.version_info[1])
+        'Python version is 3.11.', sys.version_info[0], sys.version_info[1])
 
   profiler_client = client.Client()
   project_id = profiler_client.setup_auth(project_id, service_account_json_file)

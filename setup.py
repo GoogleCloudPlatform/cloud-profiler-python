@@ -95,6 +95,7 @@ setup(
     url='https://github.com/GoogleCloudPlatform/cloud-profiler-python',
     author='Google LLC',
     version=get_version(),
+    python_requires='>=3.11',
     install_requires=install_requires,
     setup_requires=['wheel'],
     packages=['googlecloudprofiler'],
@@ -105,10 +106,6 @@ setup(
         'Development Status :: 5 - Production/Stable',
         'Intended Audience :: Developers',
         'License :: OSI Approved :: Apache Software License',
-        'Programming Language :: Python :: 3.7',
-        'Programming Language :: Python :: 3.8',
-        'Programming Language :: Python :: 3.9',
-        'Programming Language :: Python :: 3.10',
         'Programming Language :: Python :: 3.11',
     ],
 )
