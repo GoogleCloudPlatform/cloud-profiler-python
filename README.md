@@ -19,6 +19,11 @@ information specific to Linux Alpine kernels, see
 Python >= 3.11 and <= 3.13 (standard GIL builds; free-threaded builds are not
 supported).
 
+CPU profiling requires the Linux `process_vm_readv` syscall (allowed by default
+in Docker >= 23.0 and containerd >= 1.7). If a restrictive seccomp profile blocks
+`process_vm_readv`, the agent logs an error at startup and disables CPU
+profiling (wall profiling remains enabled).
+
 ## Installation & usage
 
 1.  Install the profiler package using PyPI:

@@ -3,6 +3,9 @@
 
 #include <Python.h>
 
+#include <optional>
+#include <string>
+
 #include "stacktraces.h"
 
 constexpr int kPopulateFramesFailed = -1;
@@ -13,6 +16,13 @@ constexpr int kPopulateFramesFailed = -1;
  * (>= 0), or kPopulateFramesFailed on an unreadable or invalid frame walk.
  */
 int PopulateFrames(CallFrame *frames, PyThreadState *ts);
+
+/**
+ * Probes whether safe frame-walk memory reads via process_vm_readv are
+ * permitted in the current environment. Returns std::nullopt if supported, or
+ * an error message explaining why CPU profiling is unsupported.
+ */
+std::optional<std::string> CpuProfilingUnsupportedReason();
 
 /**
  * Validates (with the GIL held) that `code` points to a readable PyCodeObject.

@@ -18,9 +18,15 @@
 // message if the test failed. An empty string indicates the test passed.
 
 #include <Python.h>
+#include <errno.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -633,7 +639,32 @@ static PyObject *TestUnreadableCodeAtReportTime(PyObject *self,
   return PyUnicode_FromString(error_msg.c_str());
 }
 
+// Installs a minimal seccomp-bpf filter that fails process_vm_readv with EPERM.
+static PyObject *BlockProcessVmReadv(PyObject *self, PyObject *args) {
+  (void)self;
+  (void)args;
+  struct sock_filter filter[] = {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+               static_cast<uint32_t>(offsetof(struct seccomp_data, nr))),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_process_vm_readv, 0, 1),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+  };
+  struct sock_fprog prog = {
+      static_cast<unsigned short>(sizeof(filter) / sizeof(filter[0])),
+      filter,
+  };
+  if (prctl(PR_SET_NO_NEW_PRIVS, 1UL, 0UL, 0UL, 0UL) != 0) {
+    return PyErr_SetFromErrno(PyExc_OSError);
+  }
+  if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0UL, 0UL) != 0) {
+    return PyErr_SetFromErrno(PyExc_OSError);
+  }
+  Py_RETURN_NONE;
+}
+
 PyMethodDef Methods[] = {
+    {"block_process_vm_readv", BlockProcessVmReadv, METH_NOARGS, ""},
     {"test_collect_traces", TestCollectTraces, METH_VARARGS, ""},
     {"test_collect_long_traces", TestCollectLongTraces, METH_VARARGS, ""},
     {"test_with_deallocated_code_object", TestWithDeallocatedCodeObject,

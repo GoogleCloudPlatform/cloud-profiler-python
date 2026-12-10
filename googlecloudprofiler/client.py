@@ -236,7 +236,11 @@ class Client:
     elif disable_cpu_profiling:
       logger.info('CPU profiling is disabled by disable_cpu_profiling')
     else:
-      self._profilers['CPU'] = cpu_profiler.CPUProfiler(period_ms)
+      reason = cpu_profiler.unsupported_reason()
+      if reason:
+        logger.error('CPU profiling is disabled: %s', reason)
+      else:
+        self._profilers['CPU'] = cpu_profiler.CPUProfiler(period_ms)
 
   def _config_wall_profiling(self, disable_wall_profiling, period_ms):
     """Adds wall profiler if wall profiling is supported and not disabled."""

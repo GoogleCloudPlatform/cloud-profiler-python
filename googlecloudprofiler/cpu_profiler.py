@@ -20,6 +20,11 @@ from googlecloudprofiler import builder
 logger = logging.getLogger(__name__)
 
 
+def unsupported_reason():
+  """Returns an error reason if CPU profiling is unsupported, else None."""
+  return _profiler.check_cpu_profiling_support()
+
+
 class CPUProfiler:
   """CPU time profiler.
 
