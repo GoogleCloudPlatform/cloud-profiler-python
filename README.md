@@ -16,7 +16,8 @@ information specific to Linux Alpine kernels, see
 
 ## Supported Python Versions
 
-Python 3.11
+Python >= 3.11 and <= 3.13 (standard GIL builds; free-threaded builds are not
+supported).
 
 ## Installation & usage
 

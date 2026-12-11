@@ -1,13 +1,31 @@
 #include "populate_frames.h"
 
 #include <Python.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+#include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <type_traits>
 
 #include "stacktraces.h"
 
 // 0x030B0000 is 3.11.
 #define PY_311 0x030B0000
+#define PY_312 0x030C0000
+#define PY_313 0x030D0000
+#define PY_314 0x030E0000
+
 #if PY_VERSION_HEX < PY_311
 #error "The CPU profiler requires Python 3.11 or later."
+#endif
+#if PY_VERSION_HEX >= PY_314
+#error "The CPU profiler does not support Python 3.14 or later yet."
+#endif
+#ifdef Py_GIL_DISABLED
+#error "The CPU profiler does not support free-threaded builds of Python."
 #endif
 
 /**
@@ -18,7 +36,9 @@ https://docs.python.org/3/whatsnew/3.11.html#pyframeobject-3-11-hiding.
  * Instead, getters are provided which participate in reference counting; since
  * this code runs as part of the SIGPROF handler, it cannot modify Python
  * objects (including their refcounts) and the getters can't be used. Instead,
- * we expose the internal _PyInterpreterFrame and use that directly.
+ * we expose the internal _PyInterpreterFrame and use that directly, reading
+ * interpreter memory through process_vm_readv so torn/unmapped pointers return
+ * EFAULT instead of faulting the process.
  *
  */
 
@@ -26,53 +46,138 @@ https://docs.python.org/3/whatsnew/3.11.html#pyframeobject-3-11-hiding.
 #include "internal/pycore_frame.h"
 #undef Py_BUILD_CORE
 
-// Modified from
-// https://github.com/python/cpython/blob/v3.11.4/Python/pystate.c#L1278-L1285
-static inline _PyInterpreterFrame *unsafe_PyThreadState_GetInterpreterFrame(
-    PyThreadState *tstate) {
-  assert(tstate != NULL);
-  _PyInterpreterFrame *f = tstate->cframe->current_frame;
-  while (f && _PyFrame_IsIncomplete(f)) {
-    f = f->previous;
+namespace {
+
+// Absolute cap on frames visited per SIGPROF sample so a cycle of skipped
+// frames cannot spin inside the handler.
+constexpr int kMaxWalkSteps = 4 * kMaxFramesToCapture;
+constexpr int kCodeUnitBytes = sizeof(_Py_CODEUNIT);
+constexpr int kInvalidByteOffset = INT_MIN;
+
+// Opt-in byte count for SafeRead<T>. Deliberately left undefined so any new
+// type read from interpreter memory requires an explicit specialization
+// choosing sizeof(T) vs offsetof(T, trailing_flex_array).
+template <typename T>
+struct SafeReadTraits;
+
+// Read only the fixed header prefix of _PyInterpreterFrame and PyCodeObject
+// (excluding trailing flexible arrays localsplus / co_code_adaptive) to avoid
+// reading past a page or chunk boundary on zero-local frames or empty code.
+template <>
+struct SafeReadTraits<_PyInterpreterFrame> {
+  static constexpr size_t kSize = offsetof(_PyInterpreterFrame, localsplus);
+};
+
+template <>
+struct SafeReadTraits<PyCodeObject> {
+  static constexpr size_t kSize = offsetof(PyCodeObject, co_code_adaptive);
+};
+
+// Copies SafeReadTraits<T>::kSize bytes from src via process_vm_readv for
+// `pid`. Returns std::nullopt on nullptr, EFAULT, or short read instead of
+// faulting the process.
+template <typename T>
+std::optional<T> SafeRead(pid_t pid, const T *src) {
+  static_assert(std::is_trivially_copyable<T>::value,
+                "SafeRead requires a trivially copyable type");
+  if (src == nullptr) {
+    return std::nullopt;
   }
-  if (f == NULL) {
-    return NULL;
+  constexpr size_t kSize = SafeReadTraits<T>::kSize;
+  T dst{};
+  struct iovec local = {&dst, kSize};
+  struct iovec remote = {const_cast<T *>(src), kSize};
+  if (process_vm_readv(pid, &local, 1, &remote, 1, 0) !=
+      static_cast<ssize_t>(kSize)) {
+    return std::nullopt;
   }
-  return f;
+  return dst;
 }
 
-// Modified from
-// https://github.com/python/cpython/blob/v3.11.4/Objects/frameobject.c#L1310-L1315
-// with refcounting removed
-static inline PyCodeObject *unsafe_PyInterpreterFrame_GetCode(
-    _PyInterpreterFrame *frame) {
-  assert(frame != NULL);
-  assert(!_PyFrame_IsIncomplete(frame));
-  PyCodeObject *code = frame->f_code;
-  assert(code != NULL);
-  return code;
+// CPython 3.13 vs 3.11-3.12 interpreter-frame layout adapters.
+#if PY_VERSION_HEX >= PY_313
+constexpr bool kAllowPreStartInstruction = false;
+
+std::optional<const _PyInterpreterFrame *> InitialFrame(
+    pid_t pid, const PyThreadState *ts) {
+  (void)pid;
+  return ts->current_frame;
 }
 
-// Modified from
-// https://github.com/python/cpython/blob/v3.11.4/Objects/frameobject.c#L1326-L1329
-// with refcounting removed
-static inline _PyInterpreterFrame *unsafe_PyInterpreterFrame_GetBack(
-    _PyInterpreterFrame *frame) {
-  assert(frame != NULL);
-  assert(!_PyFrame_IsIncomplete(frame));
-  _PyInterpreterFrame *prev = frame->previous;
-  while (prev && _PyFrame_IsIncomplete(prev)) {
-    prev = prev->previous;
+PyCodeObject *FrameCodeAddress(const _PyInterpreterFrame &frame) {
+  return reinterpret_cast<PyCodeObject *>(frame.f_executable);
+}
+
+const _Py_CODEUNIT *FrameInstruction(const _PyInterpreterFrame &frame) {
+  return frame.instr_ptr;
+}
+#else
+// On 3.11-3.12, newly created frames initialize prev_instr to
+// _PyCode_CODE(code) - 1 (a CPython eval-loop optimization that pre-increments
+// before dispatching):
+// https://github.com/python/cpython/blob/v3.12.12/Include/internal/pycore_frame.h#L130
+constexpr bool kAllowPreStartInstruction = true;
+
+template <>
+struct SafeReadTraits<_PyInterpreterFrame *> {
+  static constexpr size_t kSize = sizeof(_PyInterpreterFrame *);
+};
+
+std::optional<const _PyInterpreterFrame *> InitialFrame(
+    pid_t pid, const PyThreadState *ts) {
+  if (ts->cframe == nullptr) {
+    return nullptr;
   }
-  return prev;
+  return SafeRead(pid, &ts->cframe->current_frame);
 }
 
-// Copied from
-// https://github.com/python/cpython/blob/v3.11.4/Python/frame.c#L165-L170 as
-// this function is not available in libpython
-int _PyInterpreterFrame_GetLine(_PyInterpreterFrame *frame) {
-  int addr = _PyInterpreterFrame_LASTI(frame) * sizeof(_Py_CODEUNIT);
-  return PyCode_Addr2Line(frame->f_code, addr);
+PyCodeObject *FrameCodeAddress(const _PyInterpreterFrame &frame) {
+  return frame.f_code;
+}
+
+const _Py_CODEUNIT *FrameInstruction(const _PyInterpreterFrame &frame) {
+  return frame.prev_instr;
+}
+#endif
+
+#if PY_VERSION_HEX >= PY_312
+bool IsShimFrame(const _PyInterpreterFrame &frame) {
+  return frame.owner == FRAME_OWNED_BY_CSTACK;
+}
+#else
+bool IsShimFrame(const _PyInterpreterFrame &frame) {
+  (void)frame;
+  return false;
+}
+#endif
+
+int FrameByteOffset(const _PyInterpreterFrame &frame, PyCodeObject *code_addr,
+                    const PyCodeObject &code_copy) {
+  const Py_ssize_t code_units = Py_SIZE(&code_copy);
+  if (code_units < 0 || code_units > INT_MAX / kCodeUnitBytes) {
+    return kInvalidByteOffset;
+  }
+  const uintptr_t code_start = reinterpret_cast<uintptr_t>(code_addr) +
+                               SafeReadTraits<PyCodeObject>::kSize;
+  const uintptr_t instr_addr =
+      reinterpret_cast<uintptr_t>(FrameInstruction(frame));
+  const uintptr_t code_bytes =
+      static_cast<uintptr_t>(code_units) * sizeof(_Py_CODEUNIT);
+  if (instr_addr >= code_start && instr_addr - code_start < code_bytes) {
+    return static_cast<int>(instr_addr - code_start);
+  }
+  if (kAllowPreStartInstruction && instr_addr < code_start &&
+      code_start - instr_addr == sizeof(_Py_CODEUNIT)) {
+    return -kCodeUnitBytes;
+  }
+  return kInvalidByteOffset;
+}
+
+}  // namespace
+
+bool IsReadableCodeObject(PyCodeObject *code) {
+  auto code_copy = SafeRead(getpid(), code);
+  return code_copy && Py_IS_TYPE(&*code_copy, &PyCode_Type);
 }
 
 int PopulateFrames(CallFrame *frames, PyThreadState *ts) {
@@ -82,17 +187,51 @@ int PopulateFrames(CallFrame *frames, PyThreadState *ts) {
     return 1;
   }
 
-  // We are running in the context of the thread interrupted by the signal
-  // so the frame object for the current thread is stable.
-  // Unfortunately, we can't use PyFrameObjects because they are initialized
-  // lazily and will not have the info we need directly.
-  _PyInterpreterFrame *frame = unsafe_PyThreadState_GetInterpreterFrame(ts);
-  int num_frames = 0;
-  while (frame != nullptr && num_frames < kMaxFramesToCapture) {
-    frames[num_frames].lineno = _PyInterpreterFrame_GetLine(frame);
-    frames[num_frames].py_code = unsafe_PyInterpreterFrame_GetCode(frame);
-    num_frames++;
-    frame = unsafe_PyInterpreterFrame_GetBack(frame);
+  const pid_t pid = getpid();
+  auto initial_frame = InitialFrame(pid, ts);
+  if (!initial_frame) {
+    return kPopulateFramesFailed;
   }
+  const _PyInterpreterFrame *frame_addr = *initial_frame;
+  int num_frames = 0;
+  int steps = 0;
+
+  while (frame_addr != nullptr && num_frames < kMaxFramesToCapture) {
+    if (++steps > kMaxWalkSteps) {
+      return kPopulateFramesFailed;
+    }
+
+    auto frame = SafeRead(pid, frame_addr);
+    if (!frame || frame->previous == frame_addr) {
+      return kPopulateFramesFailed;
+    }
+    if (IsShimFrame(*frame)) {
+      frame_addr = frame->previous;
+      continue;
+    }
+
+    PyCodeObject *code_addr = FrameCodeAddress(*frame);
+    auto code_copy = SafeRead(pid, code_addr);
+    if (!code_copy || !Py_IS_TYPE(&*code_copy, &PyCode_Type)) {
+      return kPopulateFramesFailed;
+    }
+
+    const int byte_offset = FrameByteOffset(*frame, code_addr, *code_copy);
+    if (byte_offset == kInvalidByteOffset) {
+      return kPopulateFramesFailed;
+    }
+
+    const bool is_incomplete =
+        frame->owner != FRAME_OWNED_BY_GENERATOR &&
+        (byte_offset / kCodeUnitBytes) < code_copy->_co_firsttraceable;
+    if (!is_incomplete) {
+      frames[num_frames].py_code = code_addr;
+      frames[num_frames].lineno = byte_offset;
+      num_frames++;
+    }
+
+    frame_addr = frame->previous;
+  }
+
   return num_frames;
 }

@@ -152,6 +152,13 @@ void Profiler::Handle(int signum, siginfo_t *info, void *context) {
   PyThreadState *ts = get_thread_state_func();
 
   trace.num_frames = PopulateFrames(frames, ts);
+  if (trace.num_frames == kPopulateFramesFailed) {
+    unknown_stack_count_++;
+    return;
+  }
+  if (trace.num_frames == 0) {
+    return;
+  }
   if (!fixed_traces_->Add(&trace)) {
     unknown_stack_count_++;
     return;
@@ -194,6 +201,7 @@ PyObject *Profiler::PythonTraces() {
   if (py_traces == nullptr) {
     return nullptr;
   }
+  std::unordered_map<PyCodeObject *, bool> readable_code;
   for (const auto &trace : aggregated_traces_) {
     PyObjectRef py_frames(PyTuple_New(trace.first.size()));
     if (py_frames == nullptr) {
@@ -204,26 +212,37 @@ PyObject *Profiler::PythonTraces() {
       const auto &frame = trace.first[i];
       FuncLoc func_loc;
       PyCodeObject *pointer = frame.py_code;
+      int lineno = frame.lineno;
       if (pointer == nullptr) {
         func_loc = {
             CallTraceErrorToName(static_cast<CallTraceErrors>(frame.lineno)),
             ""};
+      } else if (CodeDeallocHook::Find(pointer, &func_loc)) {
+        // The code object was deallocated during profiling (its name/filename
+        // were recorded by the hook), so its line table is no longer available.
+        // TODO: If multiple code objects are allocated at the same address, the
+        // func_loc stored by CodeDeallocHook may not belong to the sampled
+        // frame. At least we should mark the func_loc as invalid if we see an
+        // address is reused, probably by hooking PyCode_Type.tp_alloc.
+        lineno = 0;
       } else {
-        // All PyCodeObjects deallocated during profiling should be recorded
-        // by CodeDeallocHook. As we are holding GIL, no deallocation can happen
-        // elsewhere now. It's safe to assume that a PyCodeObject pointer not
-        // recorded by CodeDeallocHook points to a live object.
-        // TODO: If multiple code objects are allocated at the same
-        // address, the func_loc stored by CodeDeallocHook may not belong to the
-        // sampled frame. At least we should mark the func_loc as invalid if we
-        // see an address is reused, probably by hooking PyCode_Type.tp_alloc.
-        if (!CodeDeallocHook::Find(pointer, &func_loc)) {
+        // `pointer` was captured without a refcount in SIGPROF, so probe it
+        // before dereferencing even with the GIL held.
+        auto it = readable_code.find(pointer);
+        if (it == readable_code.end()) {
+          it = readable_code.emplace(pointer, IsReadableCodeObject(pointer))
+                   .first;
+        }
+        if (it->second) {
           GetFuncLoc(pointer, &func_loc);
+          lineno = PyCode_Addr2Line(pointer, frame.lineno);
+        } else {
+          func_loc = {"unknown", "unknown"};
+          lineno = 0;
         }
       }
-      PyObject *py_frame =
-          Py_BuildValue("(ssi)", func_loc.name.c_str(),
-                        func_loc.filename.c_str(), frame.lineno);
+      PyObject *py_frame = Py_BuildValue("(ssi)", func_loc.name.c_str(),
+                                         func_loc.filename.c_str(), lineno);
       if (py_frame == nullptr) {
         return nullptr;
       }

@@ -30,15 +30,15 @@ ext_modules = [
         ],
         include_dirs=['googlecloudprofiler/src'],
         language='c++',
-        extra_compile_args=['-std=c++11', '-pthread'],
-        extra_link_args=['-std=c++11', '-pthread'],
+        extra_compile_args=['-std=c++17', '-pthread'],
+        extra_link_args=['-std=c++17', '-pthread'],
     ),
     Extension(
         'tests._bench',
         sources=['tests/src/_bench.cc'],
         language='c++',
-        extra_compile_args=['-std=c++11', '-pthread'],
-        extra_link_args=['-std=c++11', '-pthread'],
+        extra_compile_args=['-std=c++17', '-pthread'],
+        extra_link_args=['-std=c++17', '-pthread'],
     ),
 ]
 
