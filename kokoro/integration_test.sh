@@ -78,16 +78,18 @@ if [[ "$KOKORO_JOB_TYPE" != "RELEASE" ]]; then
 fi
 
 # Release the agent to PyPI.
-PYPI_PASSWORD="$(cat "$KOKORO_KEYSTORE_DIR"/72935_pypi-google-cloud-profiler-team-password)"
-cat >~/.pypirc <<EOF
+{
+  cat <<'EOF'
 [distutils]
 index-servers =
    pypi
 
 [pypi]
 username:google-cloud-profiler-team
-password:${PYPI_PASSWORD}
-
 EOF
+  printf 'password:'
+  tr -d '\r\n' <"$KOKORO_KEYSTORE_DIR"/72935_pypi-google-cloud-profiler-team-password
+  printf '\n'
+} >~/.pypirc
 
 python3 -m twine upload "${AGENT_PATH}"
