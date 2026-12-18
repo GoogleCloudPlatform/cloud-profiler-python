@@ -24,6 +24,10 @@
 #include <vector>
 
 typedef struct {
+  // For a real frame (py_code != nullptr), lineno carries the instruction byte
+  // offset captured in the SIGPROF handler (resolved to a source line under the
+  // GIL in Profiler::PythonTraces). For error/sentinel frames
+  // (py_code == nullptr), lineno carries a CallTraceErrors code.
   int lineno;
   PyCodeObject *py_code;
 } CallFrame;
