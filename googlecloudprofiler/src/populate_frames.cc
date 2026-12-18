@@ -1,6 +1,7 @@
 #include "populate_frames.h"
 
 #include <Python.h>
+#include <errno.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -8,6 +9,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <system_error>
 #include <type_traits>
 
 #include "stacktraces.h"
@@ -71,6 +74,11 @@ struct SafeReadTraits<_PyInterpreterFrame> {
 template <>
 struct SafeReadTraits<PyCodeObject> {
   static constexpr size_t kSize = offsetof(PyCodeObject, co_code_adaptive);
+};
+
+template <>
+struct SafeReadTraits<uint64_t> {
+  static constexpr size_t kSize = sizeof(uint64_t);
 };
 
 // Copies SafeReadTraits<T>::kSize bytes from src via process_vm_readv for
@@ -175,6 +183,26 @@ int FrameByteOffset(const _PyInterpreterFrame &frame, PyCodeObject *code_addr,
 }
 
 }  // namespace
+
+std::optional<std::string> CpuProfilingUnsupportedReason() {
+  // Non-zero pattern to verify SafeRead actually copied all 8 bytes.
+  const uint64_t expected = 0x0123456789abcdefULL;
+  errno = 0;
+  auto actual = SafeRead(getpid(), &expected);
+  if (actual && *actual == expected) {
+    return std::nullopt;
+  }
+  const int err = errno;
+  std::string detail =
+      (err != 0)
+          ? "failed with errno=" + std::to_string(err) + " (" +
+                std::system_category().message(err) + ")"
+          : "returned unexpected data";
+  return "CPU profiling requires the Linux process_vm_readv syscall, which " +
+         detail +
+         ". Older container runtimes (Docker < 23.0, containerd < 1.7) "
+         "or custom seccomp profiles may block process_vm_readv.";
+}
 
 bool IsReadableCodeObject(PyCodeObject *code) {
   auto code_copy = SafeRead(getpid(), code);

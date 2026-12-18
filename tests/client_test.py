@@ -125,6 +125,63 @@ class TestClient(unittest.TestCase):
       )
     importlib.reload(client)
 
+  def test_config_cpu_profiling_unsupported_reason(self):
+    with mock.patch.object(
+        client.cpu_profiler,
+        'unsupported_reason',
+        return_value='process_vm_readv blocked by seccomp',
+    ), mock.patch.object(client.logger, 'error') as error_mock:
+      self._client.config(
+          project_id='project-id',
+          service='service',
+          service_version='service-version',
+          disable_cpu_profiling=False,
+          disable_wall_profiling=False,
+          period_ms=self._test_period_ms,
+          discovery_service_url=None,
+      )
+      self.assertNotIn('CPU', self._client._profilers)
+      self.assertIn('WALL', self._client._profilers)
+      error_mock.assert_called_once()
+      self.assertIn('process_vm_readv blocked', error_mock.call_args[0][1])
+
+  def test_config_cpu_profiling_disabled_skips_probe(self):
+    with mock.patch.object(
+        client.cpu_profiler, 'unsupported_reason'
+    ) as probe_mock, mock.patch.object(client.logger, 'error') as error_mock:
+      self._client.config(
+          project_id='project-id',
+          service='service',
+          service_version='service-version',
+          disable_cpu_profiling=True,
+          disable_wall_profiling=False,
+          period_ms=self._test_period_ms,
+          discovery_service_url=None,
+      )
+      self.assertNotIn('CPU', self._client._profilers)
+      self.assertIn('WALL', self._client._profilers)
+      probe_mock.assert_not_called()
+      error_mock.assert_not_called()
+
+  def test_config_cpu_profiling_unsupported_and_wall_disabled(self):
+    with mock.patch.object(
+        client.cpu_profiler,
+        'unsupported_reason',
+        return_value='process_vm_readv blocked by seccomp',
+    ), mock.patch.object(client.logger, 'error') as error_mock:
+      with self.assertRaisesRegex(ValueError, 'No profiling mode is enabled'):
+        self._client.config(
+            project_id='project-id',
+            service='service',
+            service_version='service-version',
+            disable_cpu_profiling=False,
+            disable_wall_profiling=True,
+            period_ms=self._test_period_ms,
+            discovery_service_url=None,
+        )
+      error_mock.assert_called_once()
+      self.assertIn('process_vm_readv blocked', error_mock.call_args[0][1])
+
   def test_config_period_sec(self):
     with mock.patch('sys.version_info', (3, 6, 0, 0, 0)):
       self._client.config(
