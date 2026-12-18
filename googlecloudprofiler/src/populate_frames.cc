@@ -94,6 +94,18 @@ std::optional<T> SafeRead(pid_t pid, const T *src) {
   return dst;
 }
 
+// C-stack shim frames were added in CPython 3.12.
+#if PY_VERSION_HEX >= PY_312
+bool IsShimFrame(const _PyInterpreterFrame &frame) {
+  return frame.owner == FRAME_OWNED_BY_CSTACK;
+}
+#else
+bool IsShimFrame(const _PyInterpreterFrame &frame) {
+  (void)frame;
+  return false;
+}
+#endif
+
 // CPython 3.13 vs 3.11-3.12 interpreter-frame layout adapters.
 #if PY_VERSION_HEX >= PY_313
 constexpr bool kAllowPreStartInstruction = false;
@@ -137,17 +149,6 @@ PyCodeObject *FrameCodeAddress(const _PyInterpreterFrame &frame) {
 
 const _Py_CODEUNIT *FrameInstruction(const _PyInterpreterFrame &frame) {
   return frame.prev_instr;
-}
-#endif
-
-#if PY_VERSION_HEX >= PY_312
-bool IsShimFrame(const _PyInterpreterFrame &frame) {
-  return frame.owner == FRAME_OWNED_BY_CSTACK;
-}
-#else
-bool IsShimFrame(const _PyInterpreterFrame &frame) {
-  (void)frame;
-  return false;
 }
 #endif
 
